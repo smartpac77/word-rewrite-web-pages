@@ -25,7 +25,7 @@
   <Description DefaultValue="Rewrite the selected text (or whole document) into professional business language, using your own Anthropic, OpenAI, Google, xAI or Meta API key." />
   <IconUrl DefaultValue="https://smartpac77.github.io/word-rewrite-web-pages/assets/icon-32.png" />
   <HighResolutionIconUrl DefaultValue="https://smartpac77.github.io/word-rewrite-web-pages/assets/icon-128.png" />
-  <SupportUrl DefaultValue="https://github.com/smartpac77/outlook-rewrite-download" />
+  <SupportUrl DefaultValue="https://github.com/smartpac77/word-rewrite-download" />
 
   <AppDomains>
     <AppDomain>https://smartpac77.github.io</AppDomain>
@@ -98,7 +98,7 @@
       <bt:Urls>
         <bt:Url id="Commands.Url" DefaultValue="https://smartpac77.github.io/word-rewrite-web-pages/src/taskpane/taskpane.html?v=1" />
         <bt:Url id="Taskpane.Url" DefaultValue="https://smartpac77.github.io/word-rewrite-web-pages/src/taskpane/taskpane.html?v=1" />
-        <bt:Url id="GetStarted.LearnMoreUrl" DefaultValue="https://github.com/smartpac77/outlook-rewrite-download" />
+        <bt:Url id="GetStarted.LearnMoreUrl" DefaultValue="https://github.com/smartpac77/word-rewrite-download" />
       </bt:Urls>
       <bt:ShortStrings>
         <bt:String id="GroupLabel" DefaultValue="Rewrite" />
