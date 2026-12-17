@@ -403,18 +403,51 @@ function normalizeNewlines(text) {
 // paragraph tags exactly as the user sees them, instead of relying on
 // Office's own text-serialization heuristics.
 function htmlToPlainText(html) {
+  return htmlToPlainTextWithListInfo(html).text;
+}
+
+// Like htmlToPlainText, but also reports which <li> (if any) each line came
+// from, so a numbered/bulleted list can be reconstructed on write-back.
+// <ol>/<ul> numbers and bullets are drawn by CSS, not present in innerText —
+// same root cause as OutlookRewriteWeb's list bug (fixed there 2026-12-17)
+// — so each line is matched in document order against the container's <li>
+// elements' own trimmed text. A line that doesn't exactly match the next
+// expected <li> gets no kind and falls back to plain-paragraph handling;
+// this never throws, it only loses the ol/ul wrapper for that line.
+function htmlToPlainTextWithListInfo(html) {
   const container = document.createElement("div");
   container.style.position = "absolute";
   container.style.left = "-99999px";
   container.style.whiteSpace = "pre-wrap";
   container.innerHTML = html;
   document.body.appendChild(container);
-  const text = container.innerText;
-  document.body.removeChild(container);
+
   // Trim so a trailing line break the selection happens to include doesn't
   // become a leading/trailing ⏎ marker the model is told to preserve
   // verbatim (mirrors the Windows add-in's GetTargetRange trim).
-  return normalizeNewlines(text).trim();
+  const text = normalizeNewlines(container.innerText).trim();
+  const lines = text.length ? text.split("\n") : [];
+  const kinds = new Array(lines.length).fill(null);
+
+  const liItems = Array.from(container.querySelectorAll("li"))
+    .map((li) => {
+      const liText = normalizeNewlines(li.innerText || li.textContent || "").trim();
+      if (!liText) return null;
+      const ancestorList = li.closest("ol, ul");
+      return { text: liText, kind: ancestorList ? ancestorList.tagName.toLowerCase() : "ol" };
+    })
+    .filter(Boolean);
+
+  let liIdx = 0;
+  for (let i = 0; i < lines.length && liIdx < liItems.length; i++) {
+    if (lines[i].trim() === liItems[liIdx].text) {
+      kinds[i] = liItems[liIdx].kind;
+      liIdx++;
+    }
+  }
+
+  document.body.removeChild(container);
+  return { text, kinds };
 }
 
 // Confirmed live (2026-12-17): replacing a selection that spans multiple
@@ -434,6 +467,51 @@ function plainTextToHtml(text) {
     .join("");
 }
 
+// Like plainTextToHtml, but wraps runs of consecutive lines that came from
+// the same <ol>/<ul> (per lineKinds, from htmlToPlainTextWithListInfo) back
+// into a real <ol>/<ul><li> instead of a flat <p>/<br> paragraph — only
+// when the rewritten text's line count still matches the original, so a
+// mismatch (the model merged or split lines) safely falls back to the old
+// flat-paragraph behavior rather than guessing a wrong structure.
+function buildRewrittenHtml(text, lineKinds) {
+  const escapeHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const lines = normalizeNewlines(text).split("\n");
+  const kinds = lineKinds && lineKinds.length === lines.length ? lineKinds : lines.map(() => null);
+
+  const htmlParts = [];
+  let i = 0;
+  while (i < lines.length) {
+    const kind = kinds[i];
+    if (kind === "ol" || kind === "ul") {
+      const items = [];
+      while (i < lines.length && kinds[i] === kind) {
+        items.push(`<li>${escapeHtml(lines[i])}</li>`);
+        i++;
+      }
+      htmlParts.push(`<${kind}>${items.join("")}</${kind}>`);
+    } else {
+      const proseLines = [];
+      while (i < lines.length && kinds[i] !== "ol" && kinds[i] !== "ul") {
+        proseLines.push(lines[i]);
+        i++;
+      }
+      // A blank line right next to a list is just the paragraph break that
+      // visually separates prose from the list — <ol>/<ul> are already
+      // block elements, so keeping it would only add a stray leading/
+      // trailing <br> inside the adjacent <p>.
+      while (proseLines.length && proseLines[0] === "") proseLines.shift();
+      while (proseLines.length && proseLines[proseLines.length - 1] === "") proseLines.pop();
+      if (proseLines.length) {
+        proseLines
+          .join("\n")
+          .split("\n\n")
+          .forEach((paragraph) => htmlParts.push(`<p>${escapeHtml(paragraph).replace(/\n/g, "<br>")}</p>`));
+      }
+    }
+  }
+  return htmlParts.join("");
+}
+
 function getSelectedOrFullText() {
   return Word.run(async (context) => {
     const selection = context.document.getSelection();
@@ -443,16 +521,17 @@ function getSelectedOrFullText() {
     if (!selection.isEmpty) {
       const selectionHtml = selection.getHtml();
       await context.sync();
-      const text = htmlToPlainText(selectionHtml.value || "");
+      const { text, kinds } = htmlToPlainTextWithListInfo(selectionHtml.value || "");
       if (text.length > 0) {
-        return { scope: "selection", text };
+        return { scope: "selection", text, lineKinds: kinds };
       }
     }
 
     const body = context.document.body;
     const bodyHtml = body.getHtml();
     await context.sync();
-    return { scope: "body", text: htmlToPlainText(bodyHtml.value || "") };
+    const { text, kinds } = htmlToPlainTextWithListInfo(bodyHtml.value || "");
+    return { scope: "body", text, lineKinds: kinds };
   });
 }
 
@@ -462,8 +541,8 @@ function getSelectedOrFullText() {
 // write time" pattern the Outlook Web add-in uses for setSelectedDataAsync.
 // If the user's cursor has moved by the time the result comes back, this
 // inserts at the new cursor position rather than silently failing.
-function writeRewrittenText(scope, text, originalText) {
-  const html = plainTextToHtml(text);
+function writeRewrittenText(scope, text, originalText, lineKinds) {
+  const html = buildRewrittenHtml(text, lineKinds);
   return Word.run(async (context) => {
     const target = scope === "selection" ? context.document.getSelection() : context.document.body;
     target.insertHtml(html, Word.InsertLocation.replace);
@@ -711,7 +790,7 @@ async function onRewrite(language) {
   setStatus(statusEl, "Reading text…");
 
   try {
-    const { scope, text } = await getSelectedOrFullText();
+    const { scope, text, lineKinds } = await getSelectedOrFullText();
     if (!text || text.trim().length === 0) {
       setStatus(statusEl, "Nothing to rewrite — select some text or type something in the document first.", "error");
       return;
@@ -732,7 +811,7 @@ async function onRewrite(language) {
     // result.Trim()).
     const rewritten = unmarkLineBreaks(rawRewritten).trim();
 
-    await writeRewrittenText(scope, rewritten, text);
+    await writeRewrittenText(scope, rewritten, text, lineKinds);
     setStatus(
       statusEl,
       `${scope === "selection" ? "Selection" : "Document"} rewritten to ${language.name}.`,
