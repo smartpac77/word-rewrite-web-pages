@@ -138,8 +138,7 @@ const SETTINGS_KEY = "rewriteSettings";
 const LICENSE_CONFIG = {
   trialDays: 30,
   reminderWindowDays: 7,
-  // TODO: replace with the real Word Rewrite Payhip product URL once created.
-  purchaseUrl: "https://payhip.com/b/TODO-WORD-REWRITE",
+  purchaseUrl: "https://payhip.com/b/tbB5Q",
   // TODO: replace once workers/license-proxy is deployed (see README.md).
   verifyProxyUrl: "https://word-rewrite-license-proxy.smartpac77.workers.dev/verify",
 };
